@@ -10,10 +10,10 @@ const WEBHOOK_URL = (process.env.WEBHOOK_URL || "").replace(/\/+$/, "");
 const bot1 = {
   name: "NISERAYNE SUPPORT",
   token: process.env.BOT_TOKEN,
-  admin: String(process.env.ADMIN_ID || ""),
+  admins: [String(process.env.ADMIN_ID || "")],
   secret: process.env.WEBHOOK_SECRET,
   path: "/webhook/support",
-  replyMap: new Map(),
+  replyMaps: new Map(),
 
   welcome:
     "👋 Welcome!\n\n" +
@@ -31,10 +31,13 @@ const bot1 = {
 const bot2 = {
   name: "E251 BOT",
   token: process.env.BOT2_TOKEN,
-  admin: String(process.env.ADMIN2_ID || ""),
+  admins: [
+    String(process.env.ADMIN2_ID || ""),
+    String(process.env.ADMIN3_ID || "")
+  ],
   secret: process.env.WEBHOOK_SECRET2,
   path: "/webhook/e251",
-  replyMap: new Map(),
+  replyMaps: new Map(),
 
   welcome:
     "👋 Welcome!\n\n" +
@@ -44,9 +47,9 @@ const bot2 = {
     "🙏 Thank you!"
 };
 
-// CHECK ENVIRONMENT VARIABLES
+// CHECK VARIABLES
 for (const bot of [bot1, bot2]) {
-  if (!bot.token || !bot.admin || !bot.secret) {
+  if (!bot.token || !bot.secret || bot.admins.some(id => !id)) {
     throw new Error("Missing environment variables for " + bot.name);
   }
 }
@@ -82,7 +85,16 @@ app.get("/", (req, res) => {
   res.send("NISERAYNE SUPPORT + E251 BOTS ARE ONLINE ❤️");
 });
 
-// BOT WEBHOOK HANDLER
+// GET ADMIN REPLY MAP
+function getAdminMap(bot, adminId) {
+  if (!bot.replyMaps.has(adminId)) {
+    bot.replyMaps.set(adminId, new Map());
+  }
+
+  return bot.replyMaps.get(adminId);
+}
+
+// REGISTER BOT
 function registerBot(bot) {
   app.post(bot.path, async (req, res) => {
 
@@ -100,9 +112,9 @@ function registerBot(bot) {
       if (!message || !message.chat) return;
 
       const chatId = String(message.chat.id);
-      const isAdmin = chatId === bot.admin;
+      const isAdmin = bot.admins.includes(chatId);
 
-      console.log(bot.name + " message received:", chatId);
+      console.log(bot.name + " message from:", chatId);
 
       // START COMMAND
       if (message.text && message.text.startsWith("/start")) {
@@ -111,7 +123,6 @@ function registerBot(bot) {
           text: bot.welcome
         });
 
-        console.log(bot.name + " welcome sent");
         return;
       }
 
@@ -119,30 +130,34 @@ function registerBot(bot) {
       if (isAdmin) {
         if (!message.reply_to_message) return;
 
-        const targetUser = bot.replyMap.get(
+        const adminMap = getAdminMap(bot, chatId);
+
+        const targetUser = adminMap.get(
           message.reply_to_message.message_id
         );
 
         if (!targetUser) {
           await telegram(bot, "sendMessage", {
-            chat_id: bot.admin,
+            chat_id: chatId,
             text: "⚠️ User mapping not found. Please reply to a recent user message."
           });
+
           return;
         }
 
         await telegram(bot, "copyMessage", {
           chat_id: targetUser,
-          from_chat_id: bot.admin,
+          from_chat_id: chatId,
           message_id: message.message_id
         });
 
         await telegram(bot, "sendMessage", {
-          chat_id: bot.admin,
+          chat_id: chatId,
           text: "✅ Your reply has been delivered!"
         });
 
-        console.log(bot.name + " reply delivered to:", targetUser);
+        console.log(bot.name + " admin reply sent to:", targetUser);
+
         return;
       }
 
@@ -156,27 +171,33 @@ function registerBot(bot) {
         ? "@" + message.from.username
         : "No username";
 
-      const header = await telegram(bot, "sendMessage", {
-        chat_id: bot.admin,
-        text:
-          "📩 NEW MESSAGE - " + bot.name + "\n\n" +
-          "👤 Name: " + fullName + "\n" +
-          "🔹 Username: " + username + "\n" +
-          "🆔 User ID: " + chatId + "\n\n" +
-          "👇 Reply to this message to answer the user."
-      });
+      // SEND TO ALL ADMINS
+      for (const adminId of bot.admins) {
 
-      bot.replyMap.set(header.message_id, chatId);
+        const header = await telegram(bot, "sendMessage", {
+          chat_id: adminId,
+          text:
+            "📩 NEW MESSAGE - " + bot.name + "\n\n" +
+            "👤 Name: " + fullName + "\n" +
+            "🔹 Username: " + username + "\n" +
+            "🆔 User ID: " + chatId + "\n\n" +
+            "👇 Reply to this message to answer the user."
+        });
 
-      const copied = await telegram(bot, "copyMessage", {
-        chat_id: bot.admin,
-        from_chat_id: chatId,
-        message_id: message.message_id
-      });
+        const adminMap = getAdminMap(bot, adminId);
 
-      bot.replyMap.set(copied.message_id, chatId);
+        adminMap.set(header.message_id, chatId);
 
-      console.log(bot.name + " user message forwarded:", chatId);
+        const copied = await telegram(bot, "copyMessage", {
+          chat_id: adminId,
+          from_chat_id: chatId,
+          message_id: message.message_id
+        });
+
+        adminMap.set(copied.message_id, chatId);
+      }
+
+      console.log(bot.name + " message delivered to all admins:", chatId);
 
     } catch (error) {
       console.error(bot.name + " error:", error.message);
@@ -200,7 +221,7 @@ app.listen(PORT, async () => {
         allowed_updates: ["message"]
       });
 
-      console.log("Webhook connected:", bot.name);
+      console.log("✅ Webhook connected:", bot.name);
 
       const info = await telegram(bot, "getWebhookInfo", {});
       console.log(bot.name + " URL:", info.url);
